@@ -37,6 +37,10 @@ from vllm.platforms import current_platform
 
 logger = init_logger(__name__)
 
+_FP8_ENABLED = True
+
+_FP8_CONFIG = Fp8Config()
+
 WEIGHT_LOADER_V2_SUPPORTED = [
     "UnquantizedLinearMethod",
     "CompressedTensorsLinearMethod",
@@ -242,6 +246,82 @@ class UnquantizedLinearMethod(LinearMethodBase):
         return dispatch_unquantized_gemm()(layer, x, layer.weight, bias)
 
 
+
+class FP8UnquantizedLinearMethod(LinearMethodBase):
+    """Linear method without quantization."""
+
+    def __init__(self, fp8_format: str = "e4m3", scale_factor: float = 1.0):
+        """Initialize FP8 linear method.
+        
+        Args:
+            fp8_format: "e4m3" for torch.float8_e4m3fn or "e5m2" for torch.float8_e5m2
+            scale_factor: Optional scaling factor for weight quantization
+        """
+        super().__init__()
+        self.fp8_format = fp8_format
+        self.scale_factor = scale_factor
+        self._fp8_dtype = None
+        self._original_dtype = None
+        
+        # Set FP8 dtype based on format
+        if fp8_format == "e4m3":
+            self._fp8_dtype = torch.float8_e4m3fn
+        elif fp8_format == "e5m2":
+            self._fp8_dtype = torch.float8_e5m2
+        else:
+            raise ValueError(f"Unsupported FP8 format: {fp8_format}")
+
+    def create_weights(
+        self,
+        layer: torch.nn.Module,
+        input_size_per_partition: int,
+        output_partition_sizes: list[int],
+        input_size: int,
+        output_size: int,
+        params_dtype: torch.dtype,
+        **extra_weight_attrs,
+    ):
+        # This method creates unquantized linear weights.
+        # The weights are not quantized, and they are not sharded.
+        # The amount of memory allocated for the weights is
+        # sum(output_partition_sizes) * input_size_per_partition.
+        weight_loader = extra_weight_attrs.pop("weight_loader")
+
+        self._original_dtype = params_dtype
+        
+        weight = ModelWeightParameter(
+            data=torch.empty(
+                sum(output_partition_sizes),
+                input_size_per_partition,
+                dtype=params_dtype,
+            ),
+            input_dim=1,
+            output_dim=0,
+            weight_loader=weight_loader,
+        )
+
+        layer.register_parameter("weight", weight)
+        set_weight_attrs(weight, extra_weight_attrs)
+
+        print(f"[FP8][UnquantizedLinearMethod][create_weights] layer name: {layer.__class__.__name__}")
+        layer.fp8_method = self
+
+    def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
+        if current_platform.is_cpu():
+            from vllm.model_executor.layers.utils import dispatch_cpu_unquantized_gemm
+
+            dispatch_cpu_unquantized_gemm(layer, remove_weight=True)
+
+    def apply(
+        self,
+        layer: torch.nn.Module,
+        x: torch.Tensor,
+        bias: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        print(f"[FP8][UnquantizedLinearMethod][apply] layer name: {layer.__class__.__name__}")
+        return dispatch_unquantized_gemm()(layer, x, layer.weight, bias)
+
+
 class LinearBase(CustomOp):
     """Base linear layer.
 
@@ -279,10 +359,14 @@ class LinearBase(CustomOp):
         self.params_dtype = params_dtype
         self.quant_config = quant_config
         self.prefix = prefix
-        if quant_config is None:
-            self.quant_method: QuantizeMethodBase | None = UnquantizedLinearMethod()
+
+        if _FP8_ENABLED:
+            self.quant_method = Fp8LinearMethod(_FP8_CONFIG)
         else:
-            self.quant_method = quant_config.get_quant_method(self, prefix=prefix)
+            if quant_config is None:
+                self.quant_method: QuantizeMethodBase | None = UnquantizedLinearMethod()
+            else:
+                self.quant_method = quant_config.get_quant_method(self, prefix=prefix)
         self.return_bias = return_bias
         self.disable_tp = disable_tp
         self.tp_rank = get_tensor_model_parallel_rank() if not disable_tp else 0
