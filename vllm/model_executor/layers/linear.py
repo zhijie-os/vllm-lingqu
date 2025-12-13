@@ -224,6 +224,7 @@ class UnquantizedLinearMethod(LinearMethodBase):
 
         layer.register_parameter("weight", weight)
         set_weight_attrs(weight, extra_weight_attrs)
+        print(f"[FP8][UnquantizedLinearMethod][create_weights] layer name: {layer.__class__.__name__}")
 
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
         if current_platform.is_cpu():
@@ -237,6 +238,7 @@ class UnquantizedLinearMethod(LinearMethodBase):
         x: torch.Tensor,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        print(f"[FP8][UnquantizedLinearMethod][apply] layer name: {layer.__class__.__name__}")
         return dispatch_unquantized_gemm()(layer, x, layer.weight, bias)
 
 
