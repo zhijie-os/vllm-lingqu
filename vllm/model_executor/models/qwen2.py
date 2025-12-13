@@ -304,6 +304,8 @@ class Qwen2Model(nn.Module):
         cache_config = vllm_config.cache_config
         quant_config = vllm_config.quant_config
 
+        print(f"[qwen2.py][quant_config]{quant_config}")
+
         # TODO (@robertgshaw2): see if this can be moved out
         if is_interleaved(vllm_config.model_config.hf_text_config):
             assert config.max_window_layers == config.num_hidden_layers, (
@@ -410,6 +412,8 @@ class Qwen2Model(nn.Module):
         for name, loaded_weight in weights:
             if "rotary_emb.inv_freq" in name:
                 continue
+
+            print(f"[qwen2][load_weights] self.quant_config: {self.quant_config}")
             if self.quant_config is not None and (
                 scale_name := self.quant_config.get_cache_scale(name)
             ):
@@ -433,12 +437,14 @@ class Qwen2Model(nn.Module):
                     continue
                 if name.endswith("scale"):
                     # Remapping the name of FP8 kv-scale.
+                    print(f"[qwen2][load_weights]remapping the name of FP8 kv-scale")
                     name = maybe_remap_kv_scale_name(name, params_dict)
                     if name is None:
                         continue
                 param = params_dict[name]
                 weight_loader = getattr(param, "weight_loader", default_weight_loader)
                 if weight_loader == default_weight_loader:
+                    print(f"[qwen2][load_weights]replaced name: {name}, weight_name:{weight_name}, param:{param_name}, shard_id:{shard_id}")
                     weight_loader(param, loaded_weight)
                 else:
                     weight_loader(param, loaded_weight, shard_id)
