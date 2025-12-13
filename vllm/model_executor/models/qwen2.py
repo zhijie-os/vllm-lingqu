@@ -408,6 +408,9 @@ class Qwen2Model(nn.Module):
             ("gate_up_proj", "up_proj", 1),
         ]
         params_dict = dict(self.named_parameters(remove_duplicate=False))
+
+        # adding current layers
+        layers_dict = dict(self.named_modules())
         loaded_params: set[str] = set()
         for name, loaded_weight in weights:
             if "rotary_emb.inv_freq" in name:
@@ -442,7 +445,16 @@ class Qwen2Model(nn.Module):
                     if name is None:
                         continue
                 param = params_dict[name]
-                weight_loader = getattr(param, "weight_loader", default_weight_loader)
+                layer = layers_dict[".".join(name.split(".")[:-1])]
+
+                if layer.weight_loader_v2:
+                    print("setting weight_loader v2")
+                    weight_loader = layer.weight_loader_v2
+                elif layer.weight_loader:
+                    print("setting weight_loader v1")
+                    weight_loader = layer.weight_loader
+                else:
+                    weight_loader = getattr(param, "weight_loader", default_weight_loader)
                 if weight_loader == default_weight_loader:
                     print(f"[qwen2][load_weights]replaced name: {name}, weight_name:{weight_name}, param:{param_name}, shard_id:{shard_id}")
                     weight_loader(param, loaded_weight)

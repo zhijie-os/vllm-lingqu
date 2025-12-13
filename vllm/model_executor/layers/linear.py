@@ -278,7 +278,7 @@ class LinearBase(CustomOp):
             params_dtype = torch.get_default_dtype()
         self.params_dtype = params_dtype
         self.quant_config = quant_config
-        print(f"[LinearBase][{prefix}]{self.quant_config}")
+        # print(f"[LinearBase][{prefix}]{self.quant_config}")
         self.prefix = prefix
         if quant_config is None:
             self.quant_method: QuantizeMethodBase | None = UnquantizedLinearMethod()
@@ -1044,6 +1044,7 @@ class QKVParallelLinear(ColumnParallelLinear):
             shard_offset = (shard_offset + block_n - 1) // block_n
             shard_size = (shard_size + block_n - 1) // block_n
 
+        print("[QKVParallelLinear][crea]")
         param.load_qkv_weight(
             loaded_weight=loaded_weight,
             num_heads=self.num_kv_head_replicas,
@@ -1236,7 +1237,8 @@ class QKVParallelLinear(ColumnParallelLinear):
                     "QKVParallelLinear, assume the weight is the same "
                     "for all partitions."
                 )
-
+        
+        print(f"[Linear][QKVParallelLinearMethod] param_data.shape: {param_data.shape}, loaded_weight.shape:{loaded_weight.shape}")
         assert param_data.shape == loaded_weight.shape
         param_data.copy_(loaded_weight)
 

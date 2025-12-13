@@ -439,16 +439,17 @@ class Fp8LinearMethod(LinearMethodBase):
         else:
             # For non-serialized checkpoints, use original dtype
             weight = ModelWeightParameter(
+                output_dim=0,
                 data=torch.empty(
                     output_size_per_partition,
                     input_size_per_partition,
                     dtype=params_dtype,
                 ),
                 input_dim=1,
-                output_dim=0,
                 weight_loader=weight_loader,
             )
         layer.register_parameter("weight", weight)
+        # layer.register_parameter("weight_loader", weight_loader)
 
         # If checkpoint is serialized fp8, load them.
         # Otherwise, wait until process_weights_after_loading.
