@@ -486,6 +486,10 @@ class Fp8LinearMethod(LinearMethodBase):
                 layer.register_parameter("input_scale", scale)
             else:
                 layer.register_parameter("input_scale", None)
+        
+        # add the weight parameter directly t ot he layer
+        layer._weight_vllm = weight
+        # print(f"[fp8][create_weight]_weight_vllm: {weight}")
 
     def process_weights_after_loading(self, layer: Module) -> None:
         size_k_first = True
@@ -545,14 +549,75 @@ class Fp8LinearMethod(LinearMethodBase):
         if self.block_quant:
             maybe_post_process_fp8_weight_block(layer)
 
+
+    
+    def convert_to_fp8(self, layer: Module) -> None:
+        size_k_first = True
+        input_scale = None
+        weight = layer._weight_vllm
+        # TODO(rob): refactor block quant into separate class.
+        if self.block_quant:
+            assert not self.act_q_static
+            size_k_first = False
+
+            weight, weight_scale = process_fp8_weight_block_strategy(
+                layer._weight_vllm, layer.weight_scale_inv
+            )
+            # Delete the weight_scale_inv parameter to avoid confusion
+            # with the weight_scale parameter
+            del layer.weight_scale_inv
+
+        # If checkpoint not serialized fp8, quantize the weights.
+        elif not self.quant_config.is_checkpoint_fp8_serialized:
+            qweight, weight_scale = ops.scaled_fp8_quant(layer._weight_vllm, scale=None)
+            weight = qweight.t()
+
+        # If checkpoint is fp8 per-tensor, handle that there are N scales for N
+        # shards in a fused module
+        else:
+            weight = layer.layer._weight_vllm
+            weight_scale = layer.weight_scale
+
+            # If using w8a8, torch._scaled_mm needs per tensor, so
+            # requantize the logical shards as a single weight.
+            if not self.use_marlin:
+                weight, weight_scale, input_scale = process_fp8_weight_tensor_strategy(
+                    weight,
+                    weight_scale,
+                    layer.logical_widths,
+                    getattr(layer, "input_scale", None),
+                )
+                if self.act_q_static:
+                    assert input_scale is not None
+                    input_scale = input_scale.max()
+            weight = weight.t()
+
+        # Update layer with new values.
+        layer.weight = Parameter(weight.data, requires_grad=False)
+        layer.weight_scale = Parameter(weight_scale.data, requires_grad=False)
+        layer.input_scale = (
+            Parameter(input_scale, requires_grad=False)
+            if input_scale is not None
+            else None
+        )
+
+        if self.use_marlin:
+            prepare_fp8_layer_for_marlin(layer, size_k_first)
+            # Activations not quantized for marlin.
+            del layer.input_scale
+            return
+
+        if self.block_quant:
+            maybe_post_process_fp8_weight_block(layer)
+
+        # print(f"[DEBUG][conver_to_fp8]converting weights, {layer.weight.t()}, scale:{weight_scale.data}; original:{layer._weight_vllm}")
+
     def apply(
         self,
         layer: torch.nn.Module,
         x: torch.Tensor,
         bias: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        # if batch invariant mode is enabled, prefer DeepGEMM FP8 path
-        # we will use BF16 dequant when DeepGEMM is not supported.
         if vllm_is_batch_invariant():
             if self.block_quant:
                 assert self.weight_block_size is not None
@@ -600,7 +665,6 @@ class Fp8LinearMethod(LinearMethodBase):
 
         if self.block_quant:
             assert self.weight_block_size is not None
-
             return self.w8a8_block_fp8_linear.apply(
                 input=x,
                 weight=layer.weight,

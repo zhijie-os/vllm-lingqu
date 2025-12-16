@@ -304,7 +304,7 @@ class Qwen2Model(nn.Module):
         cache_config = vllm_config.cache_config
         quant_config = vllm_config.quant_config
 
-        print(f"[qwen2.py][quant_config]{quant_config}")
+        # print(f"[qwen2.py][quant_config]{quant_config}")
 
         # TODO (@robertgshaw2): see if this can be moved out
         if is_interleaved(vllm_config.model_config.hf_text_config):
@@ -416,7 +416,7 @@ class Qwen2Model(nn.Module):
             if "rotary_emb.inv_freq" in name:
                 continue
 
-            print(f"[qwen2][load_weights] self.quant_config: {self.quant_config}")
+            # print(f"[qwen2][load_weights] self.quant_config: {self.quant_config}")
             if self.quant_config is not None and (
                 scale_name := self.quant_config.get_cache_scale(name)
             ):
@@ -433,7 +433,9 @@ class Qwen2Model(nn.Module):
                 if weight_name not in name:
                     continue
                 name = name.replace(weight_name, param_name)
+                # print(f"[qwen2]name:{name}, weight_name:{weight_name}")
                 # Skip loading extra bias for GPTQ models.
+                # print(f"[qwen2]params_dict:{params_dict[name]}")
                 if name.endswith(".bias") and name not in params_dict:
                     continue
                 if is_pp_missing_parameter(name, self):
@@ -444,22 +446,45 @@ class Qwen2Model(nn.Module):
                     name = maybe_remap_kv_scale_name(name, params_dict)
                     if name is None:
                         continue
+                # the old code, which has the correct tensor
                 param = params_dict[name]
                 layer = layers_dict[".".join(name.split(".")[:-1])]
 
-                if layer.weight_loader_v2:
-                    print("setting weight_loader v2")
+                if name.endswith(".bias"):
+                    if hasattr(layer, "load_qkv_bias"):
+                        weight_loader = layer.load_qkv_bias
+                    else:
+                        weight_loader = default_weight_loader
+                    if weight_loader == default_weight_loader:
+                        weight_loader(param, loaded_weight)
+                    else:
+                        weight_loader(param, loaded_weight, shard_id)
+                    continue
+
+                if hasattr(layer, "_weight_vllm"):
+                    param = layer._weight_vllm
+                if hasattr(layer, "_weight_vllm") and layer._weight_vllm.weight_loader:
+                    # print(f"using param's weight_loader")
+                    weight_loader = layer._weight_vllm.weight_loader
+                elif layer.weight_loader_v2:
                     weight_loader = layer.weight_loader_v2
                 elif layer.weight_loader:
-                    print("setting weight_loader v1")
                     weight_loader = layer.weight_loader
                 else:
                     weight_loader = getattr(param, "weight_loader", default_weight_loader)
+                    
                 if weight_loader == default_weight_loader:
-                    print(f"[qwen2][load_weights]replaced name: {name}, weight_name:{weight_name}, param:{param_name}, shard_id:{shard_id}")
+                    # print(f"[qwen2][load_weights]replaced name: {name}, weight_name:{weight_name}, param:{param_name}, shard_id:{shard_id}")
                     weight_loader(param, loaded_weight)
                 else:
+                    # print(f"[qwen2]param:{param}, layer:{layer}, layer_name:{name}")
                     weight_loader(param, loaded_weight, shard_id)
+                # layer.weight.copy_(param.data)
+                # print(f"[DEBUG]loaded_param: {param}, params_dict[name]:{params_dict[name]}")
+                # print(f"[DEBUG][qwen2]loaded_weight:{loaded_weight}")
+                if hasattr(layer, "quant_method"):
+                    if hasattr(layer.quant_method, "convert_to_fp8"):
+                        layer.quant_method.convert_to_fp8(layer)
                 break
             else:
                 # Skip loading extra bias for GPTQ models.
@@ -472,8 +497,33 @@ class Qwen2Model(nn.Module):
                 if is_pp_missing_parameter(name, self):
                     continue
                 param = params_dict[name]
-                weight_loader = getattr(param, "weight_loader", default_weight_loader)
+
+                layer = layers_dict[".".join(name.split(".")[:-1])]
+                # the layer param, which the tensor data is wrong
+                if name.endswith(".bias"):
+                    if hasattr(layer, "load_qkv_bias"):
+                        weight_loader = layer.load_qkv_bias
+                    else:
+                        weight_loader = default_weight_loader
+                    if weight_loader == default_weight_loader:
+                        weight_loader(param, loaded_weight)
+                    else:
+                        weight_loader(param, loaded_weight, shard_id)
+                    continue
+                if hasattr(layer, "_weight_vllm"):
+                    params_dict[name] = layer._weight_vllm
+                    param = layer._weight_vllm
+                if hasattr(layer, "_weight_vllm") and layer._weight_vllm.weight_loader:
+                    # print(f"using param's weight_loader")
+                    weight_loader = layer._weight_vllm.weight_loader
+                else:
+                    weight_loader = getattr(param, "weight_loader", default_weight_loader)
                 weight_loader(param, loaded_weight)
+                # layer.weight.copy_(param.data)
+                # print(f"[DEBUG][qwen2]loaded_weight:{loaded_weight}")
+                if hasattr(layer, "quant_method"):
+                    if hasattr(layer.quant_method, "convert_to_fp8"):
+                        layer.quant_method.convert_to_fp8(layer)
             loaded_params.add(name)
         return loaded_params
 

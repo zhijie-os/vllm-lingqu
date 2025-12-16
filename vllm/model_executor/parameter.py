@@ -180,6 +180,7 @@ class _ColumnvLLMParameter(BasevLLMParameter):
         shard_size = kwargs.get("shard_size")
         shard_id = kwargs.get("shard_id")
         num_heads = kwargs.get("num_heads")
+        # print(f"[DEBUG][parameter][load_qkv_weight]loaded_weight:{loaded_weight}, self.output_dim:{self.output_dim}, shard_offset:{shard_offset},shard_size:{shard_size},shard_id:{shard_id},num_heads:{num_heads}")
 
         # TODO: move these to PackedColumnParameter and PackedvLLMParameter
         if (
@@ -197,6 +198,8 @@ class _ColumnvLLMParameter(BasevLLMParameter):
             self.output_dim, shard_id * shard_size, shard_size
         )
 
+        # assert param_data.shape == loaded_weight.shape
+        # print(f"[DEBUG][parameter][load_qkv_weight]param:{param_data.shape},loaded_weight:{loaded_weight.shape}")
         assert param_data.shape == loaded_weight.shape
         param_data.copy_(loaded_weight)
 

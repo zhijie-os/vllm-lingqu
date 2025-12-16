@@ -1044,7 +1044,6 @@ class QKVParallelLinear(ColumnParallelLinear):
             shard_offset = (shard_offset + block_n - 1) // block_n
             shard_size = (shard_size + block_n - 1) // block_n
 
-        print("[QKVParallelLinear][crea]")
         param.load_qkv_weight(
             loaded_weight=loaded_weight,
             num_heads=self.num_kv_head_replicas,
@@ -1053,6 +1052,54 @@ class QKVParallelLinear(ColumnParallelLinear):
             shard_size=shard_size,
             tp_rank=self.tp_rank,
         )
+
+    def load_qkv_bias(
+        self,
+        param: BasevLLMParameter,
+        loaded_bias: torch.Tensor,
+        loaded_shard_id: str | None = None,
+    ) -> None:
+        """
+        Load bias based on shard ID.
+        """
+        print(f"[DEBUG load_qkv_bias_by_shard] shard: {loaded_shard_id}")
+        
+        # Calculate total sizes
+        total_q = self.total_num_heads * self.head_size  # e.g., 384
+        total_kv = self.total_num_kv_heads * self.head_size  # e.g., 384
+        
+        # Calculate start indices in fused tensor
+        if loaded_shard_id == 'q':
+            start_idx = 0
+            total_size = total_q
+        elif loaded_shard_id == 'k':
+            start_idx = total_q
+            total_size = total_kv
+        elif loaded_shard_id == 'v':
+            start_idx = total_q + total_kv
+            total_size = total_kv
+        else:
+            raise ValueError(f"Invalid shard_id: {loaded_shard_id}")
+        
+        print(f"  Fused tensor: Q[0:{total_q}], K[{total_q}:{total_q+total_kv}], "
+            f"V[{total_q+total_kv}:{total_q+2*total_kv}]")
+        
+        # Apply TP sharding
+        if self.tp_size > 1:
+            # Calculate per-GPU slice within this shard
+            shard_size = total_size // self.tp_size
+            gpu_start_in_shard = self.tp_rank * shard_size
+            start_idx += gpu_start_in_shard
+            
+            print(f"  TP shard {self.tp_rank}/{self.tp_size}: "
+                f"taking {shard_size} from position {gpu_start_in_shard}")
+        
+        # Copy the slice
+        end_idx = start_idx + param.shape[0]
+        bias_slice = loaded_bias[start_idx:end_idx]
+        
+        print(f"  Copying slice {start_idx}:{end_idx}")
+        param.data.copy_(bias_slice)
 
     def weight_loader(
         self,
